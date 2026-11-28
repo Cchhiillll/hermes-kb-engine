@@ -1,0 +1,24 @@
+# ~/.hermes/config.yaml 参考片段（v2）
+# 改完后重载 MCP 即可生效。
+
+# 1. 防自我防御退化：关闭对话高频后台自省，记忆编译收归夜间离线管线
+memory:
+  memory_enabled: true
+  user_profile_enabled: true
+  nudge_interval: 0
+
+# 2. 运行时检索插件（Phase 2 建好 Eval v2 基线后再启用）
+plugins:
+  enabled:
+    - kb-recall
+
+# 3. 可选独立 QMD 混合检索服务（Phase 1 MVP 可直接用内置 sqlite 模式，无需此段）
+#    无 GPU 环境务必在服务端与 CLI 双端强制 rerank=false
+mcp_servers:
+  qmd:
+    url: "http://127.0.0.1:8181/mcp"
+    timeout: 60
+    tools:
+      include: [query, get, multi_get, status]
+      resources: false
+      prompts: false

@@ -1,22 +1,76 @@
-"""kb-recall 的逻辑（__init__.py 每轮检查本文件修改时间，改了自动重新加载，改这里不用重启网关）。
-10-04：检索结果注明页面最后更新日期，并说明笔记是当时的情况、会变的状态以现场查为准（用户：旧记录被当成现状）。
-每轮对话前：①问的是"现在/还剩/进度"这类现状问题时，附上现状页 ~/brain/kb/now.md（脚本每 15 分钟实测）；
-②从 Hermes 自己的知识库（~/brain/wiki）里找出最相关的几页，附上标题、一句话摘要和路径。
+"""kb-recall 运行时预注入逻辑（v2：三道防误注入闸门 + Push/Pull 协同）。
 
-- 只在飞书（和命令行测试）对话里生效；定时任务不加。
-- 查法：关键词 + 语义两路、关掉本地重排（rerank:false），检索仅需 1~2 秒。
-- 查不到、超时、出错都静默跳过，不影响对话。
+v2 演进：
+1. 多轮指代消解滑窗：按 session 缓存近 3 轮命中的实体/项目 slug，用户短句追问（如“怎么重启它？”）自动拼接上轮活跃实体词检索；
+2. 硬置信度拒答阈值（Abstention Floor）：低于 MIN_SCORE 直接返回 None（零注入），绝不凑数；
+3. 严格只注入稳定态教训（`## 稳定` 节），草稿态教训默认不进入对话；
+4. 硬 Token 预算上限（默认 1200 tokens ≈ 2400 字符），且每条附带截至日期与防过时提示；
+5. 支持零守护进程回退：当 KB_RETRIEVAL_BACKEND=sqlite 时直接调 kb.search_wiki(exclude_history=True)。
 """
-import json, os, re, time, urllib.request, logging
+import hashlib
+import json
+import logging
+import os
+import re
+import sys
+import time
+import urllib.request
 
 log = logging.getLogger("kb-recall")
-MCP = "http://127.0.0.1:8181/mcp"
-WIKI = os.path.expanduser("~/brain/wiki")
-PLATFORMS = {"feishu", "cli"}
-SKIP_FILES = re.compile(r"(^|/)(index\.md|log[^/]*\.md|SCHEMA\.md)$|/_meta/|/_archive/")
-TOP, MIN_SCORE, TIMEOUT = 4, 0.3, 4
-NOW = os.path.expanduser("~/brain/kb/now.md")
+
+
+def _cfg():
+    here = os.path.dirname(os.path.realpath(__file__))
+    for p in (os.path.join(here, "..", "..", "scripts"), os.path.expanduser("~/.hermes/scripts")):
+        if os.path.isdir(p) and p not in sys.path:
+            sys.path.append(p)
+    try:
+        import kb_config
+        c = kb_config.load()
+        return (
+            c.mcp_url,
+            c.wiki_dir,
+            c.now_file,
+            c.yuque_dir,
+            c.raw_dir,
+            c.recall_log,
+            c.retrieval_backend,
+            float(c.recall_min_score),
+            int(c.recall_max_tokens),
+        )
+    except Exception:
+        e = lambda k, d: os.path.expanduser(os.environ.get(k, d))
+        return (
+            os.environ.get("KB_MCP_URL", "http://127.0.0.1:8181/mcp"),
+            e("KB_WIKI_DIR", "~/brain/wiki"),
+            e("KB_NOW_FILE", "~/brain/kb/now.md"),
+            e("KB_YUQUE_DIR", "~/brain/sources/yuque"),
+            e("RAW_DIR", "~/brain/raw/conversations"),
+            e("KB_RECALL_LOG", "~/brain/kb/recall_hits.jsonl"),
+            os.environ.get("KB_RETRIEVAL_BACKEND", "qmd"),
+            float(os.environ.get("KB_RECALL_MIN_SCORE", "0.55")),
+            int(os.environ.get("KB_RECALL_MAX_TOKENS", "1200")),
+        )
+
+
+MCP, WIKI, NOW, YUQUE, RAW, HITLOG, BACKEND, MIN_SCORE, MAX_TOKENS = _cfg()
+ROOTS = {"wiki": WIKI, "yuque": YUQUE, "raw": RAW}
+HITLOG_MAX = 5 * 1024 * 1024
+HISTORY_Q = re.compile(r"上次|之前|以前|那次|当时|聊过|说过|讨论过|提过|问过|记得|哪天|几号|昨天|前天|上周|上个月|历史记录|原话")
+PLATFORMS = {p.strip() for p in os.environ.get("KB_RECALL_PLATFORMS", "chat,cli,feishu,discord").split(",") if p.strip()}
+COLLECTIONS = [
+    c.strip()
+    for c in (os.environ.get("KB_RECALL_COLLECTIONS") or ("wiki,yuque" if os.path.isdir(YUQUE) else "wiki")).split(",")
+    if c.strip()
+]
+SKIP_FILES = re.compile(r"(^|/)(index\.md|log[^/]*\.md|SCHEMA\.md)$|/_meta/|/_archive/|/profile/stable\.md$")
+TOP, TIMEOUT = 4, 4
 STATUS_Q = re.compile(r"现在|目前|当前|还剩|剩多少|额度|进度|状态|在跑|跑着|通不通|正常吗|正常不|挂了|好了没|多少了|怎么样了|最近在|在做什么|在忙|还活着|出错|报错|卡住|停了")
+PRONOUN_FOLLOWUP = re.compile(r"^(?:那|它|这个|那个|刚才那个|怎么|如何|端口|日志|重启|路径|配置|在哪)")
+LESSON = re.compile(r"^- \[(L-[0-9a-f]{8})\] (.+?)(?: 👍\d+ 👎\d+.*)?$")
+
+# 近 3 轮会话实体滑窗（session_id -> [entity_slug, ...]）
+_SESSION_ENTITIES: dict[str, list[str]] = {}
 
 
 def _status():
@@ -25,8 +79,10 @@ def _status():
         txt = open(NOW, encoding="utf-8").read()[:3500]
     except OSError:
         return ""
-    return (f"【现状页（{age} 分钟前由脚本实测，每 15 分钟更新一次）】\n{txt}\n"
-            "回答\"现在怎么样\"这类问题以这页为准；页里没有的，再自己去查。\n\n")
+    return (
+        f"【现状页（{age} 分钟前实测）】\n{txt}\n"
+        "回答实时状态以这页或现场命令输出为准。\n\n"
+    )
 
 
 def _post(payload, sid=None):
@@ -37,64 +93,240 @@ def _post(payload, sid=None):
     return r.headers.get("mcp-session-id"), r.read().decode()
 
 
-def _search(text):
-    sid, _ = _post({"jsonrpc": "2.0", "id": 1, "method": "initialize",
-                    "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "kb-recall", "version": "1"}}})
-    _post({"jsonrpc": "2.0", "method": "notifications/initialized"}, sid)
-    _, body = _post({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "query", "arguments": {
-        "searches": [{"type": "lex", "query": text}, {"type": "vec", "query": text}],
-        "limit": TOP + 3, "rerank": False, "collections": ["wiki"]}}}, sid)
-    data = json.loads(body.split("data: ", 1)[1] if body.startswith("event:") else body)
-    return (data.get("result", {}).get("structuredContent") or {}).get("results", [])
+def _query(text, cols):
+    if BACKEND == "sqlite":
+        here = os.path.dirname(os.path.realpath(__file__))
+        kb_dir = os.path.join(here, "..", "..", "kb")
+        if os.path.isdir(kb_dir) and kb_dir not in sys.path:
+            sys.path.insert(0, kb_dir)
+        import kb as kb_mod
+        return kb_mod.search_wiki(text, k=TOP * 2, exclude_history=True)
+    sid, _ = _post(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "kb-recall", "version": "2.0"}},
+        }
+    )
+    _, raw = _post(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "query",
+                "arguments": {
+                    "searches": [{"type": "lex", "query": text}, {"type": "vec", "query": text}],
+                    "collections": cols,
+                    "limit": TOP * 2,
+                    "rerank": False,
+                },
+            },
+        },
+        sid,
+    )
+    for line in raw.splitlines():
+        if line.startswith("data:"):
+            raw = line[5:].strip()
+            break
+    data = json.loads(raw)
+    sc = (data.get("result") or {}).get("structuredContent") or {}
+    return sc.get("results") or []
 
 
-def _page(rel):
-    """返回（页面登记的标题，开头的「> 一句话：…」或正文第一段，页面最后更新日期）。"""
+def route(msg):
+    cols = list(COLLECTIONS)
+    if HISTORY_Q.search(msg) and os.environ.get("KB_RECALL_RAW", "1") != "0" and "raw" not in cols:
+        cols.append("raw")
+    return cols
+
+
+def _search(text, collections=None):
+    cols = collections or COLLECTIONS
     try:
-        raw = open(os.path.join(WIKI, rel), encoding="utf-8").read(6000)
+        return _query(text, cols)
+    except Exception:
+        if len(cols) < 2:
+            raise
+        return _query(text, cols[:1])
+
+
+def _bigrams(s):
+    s = (s or "").lower()
+    out = set(re.findall(r"[a-z0-9_./\-]{2,}", s))
+    for run in re.findall(r"[\u4e00-\u9fff]+", s):
+        out.update(run[i:i + 2] for i in range(max(len(run) - 1, 1)))
+    return out
+
+
+def _meta(path):
+    try:
+        head = open(path, encoding="utf-8", errors="ignore").read(4000)
     except OSError:
-        return "", "", ""
-    fm = re.match(r"^---\n(.*?)\n---\n", raw, re.S)
-    title = (re.search(r"^title:\s*(.+)$", fm.group(1), re.M).group(1).strip() if fm and re.search(r"^title:", fm.group(1), re.M) else "")
-    body = raw[fm.end():] if fm else raw
-    upd = re.search(r"^updated:\s*(\S+)", fm.group(1), re.M) if fm else None
-    m = re.search(r"^>\s*(?:一句话[：:])?\s*(.+)$", body, re.M)
-    line = m.group(1) if m else next((l for l in body.splitlines()
-                                      if l.strip() and not l.startswith("#") and not re.fullmatch(r"\s*[-*_]{3,}\s*", l)
-                                      and not re.match(r"^[A-Za-z_]+:\s", l)), "")
-    line = re.sub(r"\[\[([^\]|]+\|)?([^\]]+)\]\]", r"\2", line)   # [[a|b]] → b
-    line = re.sub(r"\^\[kb:[^\]]+\]", "", line).strip(" -")
-    return title, line[:160], (upd.group(1).strip('"') if upd else "")
+        return "", "", "", ""
+    t = re.search(r"^title:\s*(.+)$", head, re.M)
+    u = re.search(r"^updated(?:_at)?:\s*(\S+)", head, re.M)
+    url = re.search(r"^(?:url|source_url):\s*(\S+)", head, re.M)
+    one = re.search(r"^>\s*一句话[:：]\s*(.+)$", head, re.M)
+    summ = (one.group(1) if one else "").strip()
+    summ = re.sub(r"\s*\^\[kb:[^\]]+\]", "", summ)
+    if not summ:
+        body = re.sub(r"\A---.*?---\s*", "", head, flags=re.S)
+        for line in body.splitlines():
+            s = line.strip()
+            if s and not s.startswith(("#", ">", "---")):
+                summ = re.sub(r"\s*\^\[kb:[^\]]+\]", "", s)[:120]
+                break
+    return (
+        (t.group(1).strip().strip('"') if t else ""),
+        (u.group(1).strip().strip('"')[:10] if u else ""),
+        (url.group(1).strip().strip('"') if url else ""),
+        summ,
+    )
+
+
+def _pick_lessons(path, query, limit=3):
+    """v2：严格只从「## 稳定」节提取相关教训；草稿观察池默认不注入对话。"""
+    try:
+        text = open(path, encoding="utf-8", errors="ignore").read()
+    except OSError:
+        return []
+    m = re.search(r"^## 稳定\s*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    if not m:
+        return []
+    qt = _bigrams(query)
+    scored = []
+    for line in m.group(1).splitlines():
+        lm = LESSON.match(line.strip())
+        if not lm:
+            continue
+        lid, body = lm.group(1), re.sub(r"\s*\^\[kb:[^\]]+\]", "", lm.group(2)).strip()
+        if "stale_review" in body:
+            continue
+        ov = len(qt & _bigrams(body))
+        if ov > 0:
+            scored.append((ov, lid, body))
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    return [(lid, body) for _, lid, body in scored[:limit]]
+
+
+def _remember_entities(session_id, shown):
+    if not session_id:
+        return
+    ent = _SESSION_ENTITIES.setdefault(session_id, [])
+    for h in shown:
+        f = h.get("file", "")
+        m = re.match(r"^wiki/(?:projects|entities)/([^/]+)\.md$", f)
+        if m:
+            slug = m.group(1)
+            if slug in ent:
+                ent.remove(slug)
+            ent.append(slug)
+    _SESSION_ENTITIES[session_id] = ent[-3:]
+
+
+def _augment_query(msg, session_id):
+    """若为短句追问且该会话近 3 轮有活跃实体，自动拼接实体词消解指代。"""
+    if not session_id or session_id not in _SESSION_ENTITIES:
+        return msg
+    ents = _SESSION_ENTITIES.get(session_id) or []
+    if not ents:
+        return msg
+    if len(msg) <= 24 or PRONOUN_FOLLOWUP.search(msg):
+        if not any(e.lower() in msg.lower() for e in ents):
+            return f"{' '.join(ents[-2:])} {msg}"
+    return msg
+
+
+def _log_hit(platform, msg, cols, shown, kw):
+    try:
+        os.makedirs(os.path.dirname(HITLOG), exist_ok=True)
+        if os.path.exists(HITLOG) and os.path.getsize(HITLOG) > HITLOG_MAX:
+            os.replace(HITLOG, HITLOG + ".1")
+        les = [lid for h in shown for lid in h.get("lessons", [])]
+        rec = {
+            "ts": round(time.time(), 2),
+            "platform": platform or "",
+            "session": kw.get("session_id") or "",
+            "msg_sha1": hashlib.sha1(msg.encode("utf-8", errors="ignore")).hexdigest()[:16],
+            "q_hash": hashlib.sha1(msg.encode("utf-8", errors="ignore")).hexdigest()[:12],
+            "collections": cols,
+            "hits": [{"file": h["file"], "score": h.get("score", 0)} for h in shown],
+            "lessons": les,
+        }
+        with open(HITLOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
 
 
 def recall(user_message="", platform=None, **kw):
-    if platform not in PLATFORMS:
+    if platform and platform not in PLATFORMS:
         return None
     msg = (user_message or "").strip()
-    if len(msg) < 4 or msg.startswith("[") or "CONTEXT COMPACTION" in msg:
+    if len(msg) < 4:
         return None
+    t0 = time.time()
+    session_id = kw.get("session_id") or ""
     status = _status() if STATUS_Q.search(msg) else ""
-    if len(msg) < 6:
-        return status or None
-    t = time.time()
-    lines = []
+    q = _augment_query(msg[:300], session_id)
+    cols = route(msg)
     try:
-        hits = _search(msg[:300])
-    except Exception as e:
-        log.info("kb-recall 检索跳过（%s）", str(e)[:80])
-        hits = []
-    for h in hits:
-        rel = (h.get("file") or "").removeprefix("wiki/")
-        if not rel or SKIP_FILES.search("/" + rel) or (h.get("score") or 0) < MIN_SCORE:
+        hits = _search(q, cols)
+    except Exception:
+        return status or None
+
+    lines, shown = [], []
+    char_budget = MAX_TOKENS * 2
+    used_chars = 0
+    for h in hits or []:
+        f = (h.get("file") or "").removeprefix("qmd://")
+        sc = float(h.get("score") or 0)
+        if not f or sc < MIN_SCORE or SKIP_FILES.search(f):
             continue
-        title, summ, upd = _page(rel)
-        lines.append(f"- 《{title or h.get('title') or rel}》（{rel}，页面最后更新 {upd or '不详'}）：{summ}")
+        coll, _, rel = f.partition("/")
+        base = ROOTS.get(coll)
+        if not base or not rel:
+            continue
+        full = os.path.join(base, rel)
+        title, upd, url, summ = _meta(full)
+        entry_info = {"file": f, "score": round(sc, 3)}
+        if coll == "wiki" and rel.startswith("lessons/"):
+            les = _pick_lessons(full, q)
+            if not les:
+                continue
+            entry_info["lessons"] = [lid for lid, _ in les]
+            line = f"- 《{title or rel}》（{rel}）里和这句话相关的教训：" + "".join(
+                f"\n  - [{lid}] {body}" for lid, body in les
+            )
+        elif coll == "raw":
+            line = f"- 〔原始对话〕{rel}：{summ}"
+        elif coll == "yuque":
+            line = (
+                f"- 〔语雀〕《{title or h.get('title') or rel}》（yuque/{rel}，语雀更新于 {upd or '不详'}"
+                + (f"，原文 {url}" if url else "")
+                + f"）：{summ}"
+            )
+        else:
+            line = f"- 《{title or h.get('title') or rel}》（{rel}，页面最后更新 {upd or '不详'}）：{summ}"
+        if lines and used_chars + len(line) > char_budget:
+            break
+        lines.append(line)
+        shown.append(entry_info)
+        used_chars += len(line)
         if len(lines) >= TOP:
             break
-    log.info("kb-recall 现状页%s，知识库 %d 条，%.1f 秒", "附上" if status else "未附", len(lines), time.time() - t)
-    kb = ("【你的知识库里和这句话可能相关的页面（自动检索，供参考）】\n" + "\n".join(lines) +
-          "\n这些是从过去对话整理的笔记，记的是当时的情况：经验、做法和用户的要求可以照着用；"
-          "机器装没装什么、服务和任务在不在跑、配置和授权是什么这类会变的状态，以现场查到的为准——笔记只告诉你去哪查，"
-          "说现状前先跑命令看（ls/which/systemctl/cron list/读配置），没查就说「笔记里记的是某日的情况，现在没核实」。"
-          "相关的就先读全文（qmd 的 get，路径前加 wiki/）；不相关就忽略。") if lines else ""
+
+    if shown:
+        _remember_entities(session_id, shown)
+        _log_hit(platform, msg, cols, shown, kw)
+    log.info("kb-recall 命中 %d 条，%.2f 秒", len(lines), time.time() - t0)
+    kb = (
+        "【知识库高相关参考（自动检索）】\n"
+        + "\n".join(lines)
+        + "\n这些是从历史整理出的笔记，反映当时状态：经验与规范可参考；"
+        "涉及机器、服务、配置等实时状态请现场核实，切勿把旧记录当成当前事实。"
+        "相关条目可按路径读取全文，不相关请直接忽略。"
+    ) if lines else ""
     return (status + kb) or None

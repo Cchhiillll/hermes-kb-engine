@@ -1,0 +1,4 @@
+{"q": "nginx 配置修改后怎么安全重载", "collections": ["wiki"], "expect": ["wiki/entities/nginx.md", "wiki/lessons/运维.md"]}
+{"q": "如何通过原生热备避免 SQLite WAL 撕裂读", "collections": ["wiki"], "expect": ["wiki/concepts/sqlite-backup.md"]}
+{"q": "今天天气真不错哈哈", "collections": ["wiki"], "expect": []}
+{"q": "demo 服务现在的端口是多少", "collections": ["wiki"], "expect": ["wiki/projects/acme-demo.md"], "forbidden": ["wiki/_archive/"]}

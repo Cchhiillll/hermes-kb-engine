@@ -1,0 +1,43 @@
+# Hermes KB Engine v2 配置模板
+# 复制到 ~/.config/hermes-kb/config.toml 后按需修改；环境变量优先级高于本文件。
+# 安全边界：所有密钥（OPENAI_API_KEY / YUQUE_TOKEN 等）严禁写入本文件，请放入 ~/.config/hermes-kb/env（chmod 600）。
+
+[paths]
+brain_dir = "~/brain"
+sync_dir = "~/agent_sync"
+hermes_home = "~/.hermes"
+pending_dir = "~/.hermes/pending/skills"
+denylist_file = "~/.config/hermes-kb/denylist.txt"   # 仓外私有敏感词表（绝不入源码仓）
+
+[model]
+model = "your-model-name"                            # 必填：任意 OpenAI 兼容模型名
+provider = "custom"
+base_url = "https://api.example.com/v1"              # 必填：OpenAI 兼容端点
+
+[sources]
+local_prefix = "local"                               # 本机采集前缀
+sync_prefix = "remote"                               # 远端同步前缀
+project_root = ""                                    # 可选：按此目录下一级子目录自动归类项目名
+hermes_sources = "chat,cli"                          # 仅采集真人交互渠道，自动排除 cron/子代理
+profile_sources = "chat"
+openclaw_user_prefix = ""                            # 可选：剥除前缀（如 "alice"）
+
+[retrieval]
+retrieval_backend = "sqlite"                         # Phase 1 MVP 推荐单文件 sqlite；破千页可切 qmd
+mcp_url = "http://127.0.0.1:8181/mcp"                # 仅 retrieval_backend="qmd" 时使用
+rerank = false                                       # 无 GPU 环境强制 false（防 180~250 秒 CPU 重排超时）
+exclude_history_from_vec = true                      # 轻量双时态：索引默认过滤 ## 历史 区块
+recall_min_score = 0.55                              # 硬置信度拒答阈值（低于此值零注入）
+recall_max_tokens = 1200                             # 单轮预注入硬预算
+
+[growth]
+lessons_domains = "通用,运维,网络,数据库,部署,检索,安全,工具链,自动化,架构"
+lessons_max = 50
+skill_max_lines = 150                                # 单技能正文硬上限
+active_skills_max = 30                               # 常驻 System Prompt 技能上限
+skill_archive_idle_days = 60                         # 连续零调用自动冷归档天数
+
+# 可选外部文档源（默认关闭）
+[yuque]
+yuque_tool = ""                                      # yuque-exporter | elog | 留空关闭
+yuque_base_url = ""
