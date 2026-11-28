@@ -61,14 +61,7 @@ def test_sync_mac_unconfigured_skips(kbenv):
 
 
 def test_no_personal_info_left():
-    """仓库里不应再有个人路径、局域网 IP。"""
-    bad = ("192.168.", "/Users/", "/Documents/文稿", "-ai-cli-env")
-    hits = []
-    for root, dirs, files in os.walk(REPO):
-        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", ".venv", "tests", ".pytest_cache")]
-        for f in files:
-            if not f.endswith((".py", ".sh", ".md", ".json", ".toml", ".example")):
-                continue
-            t = open(os.path.join(root, f), encoding="utf-8", errors="ignore").read()
-            hits += [f"{f}:{b}" for b in bad if b in t]
-    assert not hits, hits
+    """使用 kb_redact.scan_repo 确认引擎仓零敏感路径、内网 IP 与凭据残留。"""
+    import kb_redact
+    findings = kb_redact.scan_repo(REPO)
+    assert not findings, findings

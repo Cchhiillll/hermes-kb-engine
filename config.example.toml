@@ -1,36 +1,43 @@
-# hermes-kb-engine 配置模板：复制到 ~/.config/hermes-kb/config.toml 后按需修改。
-# 优先级：环境变量 > 本文件 > 默认值。密钥（API Key、Token）不要写在这里，写了也不会被读取。
+# Hermes KB Engine v2 配置模板
+# 复制到 ~/.config/hermes-kb/config.toml 后按需修改；环境变量优先级高于本文件。
+# 安全边界：所有密钥（OPENAI_API_KEY / YUQUE_TOKEN 等）严禁写入本文件，请放入 ~/.config/hermes-kb/env（chmod 600）。
 
+[paths]
 brain_dir = "~/brain"
-# db = "~/brain/kb/kb.sqlite"
-# wiki_dir = "~/brain/wiki"
-# raw_dir = "~/brain/raw/conversations"
-# sync_dir = "~/mac_agent_sync"
-# hermes_home = "~/.hermes"
+sync_dir = "~/agent_sync"
+hermes_home = "~/.hermes"
+pending_dir = "~/.hermes/pending/skills"
+denylist_file = "~/.config/hermes-kb/denylist.txt"   # 仓外私有敏感词表（绝不入源码仓）
 
-# 会话 cwd 落在这个目录下时，取下一级目录名作为「项目」；留空则不识别项目
-project_root = ""
+[model]
+model = "your-model-name"                            # 必填：任意 OpenAI 兼容模型名
+provider = "custom"
+base_url = "https://api.example.com/v1"              # 必填：OpenAI 兼容端点
 
-# 来源前缀：本机会话记为 <local_prefix>-claude 等，从另一台机器同步来的记为 <sync_prefix>-claude 等
-local_prefix = "tp"
-sync_prefix = "mac"
+[sources]
+local_prefix = "local"                               # 本机采集前缀
+sync_prefix = "remote"                               # 远端同步前缀
+project_root = ""                                    # 可选：按此目录下一级子目录自动归类项目名
+hermes_sources = "chat,cli"                          # 仅采集真人交互渠道，自动排除 cron/子代理
+profile_sources = "chat"
+openclaw_user_prefix = ""                            # 可选：剥除前缀（如 "alice"）
 
-# 收录 Hermes 主库 / 各 profile 的哪些渠道（逗号分隔）
-hermes_sources = "feishu,discord"
-profile_sources = "discord"
+[retrieval]
+retrieval_backend = "sqlite"                         # Phase 1 MVP 推荐单文件 sqlite；破千页可切 qmd
+mcp_url = "http://127.0.0.1:8181/mcp"                # 仅 retrieval_backend="qmd" 时使用
+rerank = false                                       # 无 GPU 环境强制 false（防 180~250 秒 CPU 重排超时）
+exclude_history_from_vec = true                      # 轻量双时态：索引默认过滤 ## 历史 区块
+recall_min_score = 0.55                              # 硬置信度拒答阈值（低于此值零注入）
+recall_max_tokens = 1200                             # 单轮预注入硬预算
 
-# OpenClaw 用户消息前缀（如 "名字: "），设置后入库时剥掉
-openclaw_user_prefix = ""
+[growth]
+lessons_domains = "通用,运维,网络,数据库,部署,检索,安全,工具链,自动化,架构"
+lessons_max = 50
+skill_max_lines = 150                                # 单技能正文硬上限
+active_skills_max = 30                               # 常驻 System Prompt 技能上限
+skill_archive_idle_days = 60                         # 连续零调用自动冷归档天数
 
-# QMD MCP 服务地址（kb-recall 使用）
-mcp_url = "http://127.0.0.1:8181/mcp"
-
-# 模型（端点与密钥用环境变量 OPENAI_BASE_URL / OPENAI_API_KEY）
-model = ""
-
-# ---- 语雀（10-10）----
-# 导出工具：yuque-exporter / elog；留空 = 不同步语雀
-# yuque_tool = "yuque-exporter"
-# yuque_export_dir = "~/brain/sources/yuque-export"   # 导出工具写的原样 Markdown
-# yuque_dir = "~/brain/sources/yuque"                 # 清洗后、供 QMD「yuque」集合和 kb.py 使用
-# yuque_base_url = "https://www.yuque.com/你的空间"     # 文档没带 url 时，用它 + 知识库 + slug 拼原文链接
+# 可选外部文档源（默认关闭）
+[yuque]
+yuque_tool = ""                                      # yuque-exporter | elog | 留空关闭
+yuque_base_url = ""

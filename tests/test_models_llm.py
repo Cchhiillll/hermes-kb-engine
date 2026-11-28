@@ -11,14 +11,11 @@ def test_pick_unconfigured_and_configured(kbenv):
     assert km.pick()[:2] == ("custom", "gemini-test")
 
 
-def test_legacy_gemini_without_probe_is_not_ready(kbenv):
+def test_pick_ignores_legacy_flag_and_stays_generic(kbenv):
     kbenv.mp.setenv("KB_LEGACY_ROUTING", "1")
     km = kbenv.load("kb_models")
-    ok, why = km.gemini()
-    assert ok is False and "GEMINI_STATUS_CMD" in why        # 原来无条件返回可用
-    kbenv.mp.setenv("GEMINI_STATUS_CMD", "echo '{\"gemini_usable\": 2}'")
-    assert km.gemini()[0] is True
-    assert km.pick()[0] == "gemini"
+    name, model, provider, why = km.pick()
+    assert name is None and "KB_MODEL未设置" in why
 
 
 def test_llm_chat_request(kbenv, monkeypatch):

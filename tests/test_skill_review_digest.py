@@ -33,6 +33,7 @@ def test_yaml_flag_fallback(kbenv):
 
 
 def test_skill_review_requires_approval(kbenv, capsys):
+    kbenv.mp.setenv("KB_REQUIRE_YAML_APPROVAL", "1")
     sr = kbenv.load("skill_review_feed")
     assert sr.feed([]) == 0
     assert "NO_TARGET" in capsys.readouterr().out
@@ -59,7 +60,7 @@ def test_skill_review_feed_and_done(kbenv, capsys):
     batch = out.split("批次号：")[1].split("（")[0]
     material = (kbenv.brain / f"kb/batches/{batch}.md").read_text(encoding="utf-8")
     assert "tp-claude:good" in material and "fixed" not in material and "short" not in material
-    assert "deploy-site：部署网站" in material and "60 天没被用到的技能" in material
+    assert "deploy-site（" in material and "60 天零调用技能" in material
     assert sr.done(batch) == 1                                     # 没写记录不让交
     kbenv.write(f"brain/kb/batches/{batch}.log.md", "- 新建技能 migrate-service（待审）\n")
     assert sr.done(batch) == 0

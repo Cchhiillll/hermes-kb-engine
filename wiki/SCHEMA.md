@@ -1,22 +1,22 @@
-# Wiki Schema
+# Wiki Schema (v2)
 
 ## Domain
-Hermes 自增长知识库规范：记录和沉淀业务工程全生命周期的一切——项目、机器/节点、服务、网络、接口与账号、工具、重要架构决定、踩坑排障与通用方法论。
-由 Hermes 自动化维护，随日常会话、新任务与外部数据源持续自增长与自愈。
+面向自主 AI Agent 的自增长、自愈型结构化 Markdown 知识库规范：沉淀项目、实体与服务、跨项目工程方法论、高价值问答结论及受控经验教训。
 
-## 原始资料层（Layer 1: Raw Conversations）
-- 原始资料是用户在各个 Agent（Hermes、Claude Code、Codex 等）上的对话与工作记录，按会话存储于 `raw/conversations/<来源>/`。
-- 物理特征：纯追加（Append-Only）、只读不可变。
-- 检索方式：使用 QMD 混合检索：`qmd query "问题" -c raw`（检索原始对话），`-c wiki`（检索结构化知识库）。
-- 出处锚点：每轮问答切片打上唯一标识，在知识库结论段尾死绑 `^[kb:段id]`。
+## 三层正交存储与不可变锚点
+1. **Layer 1 · 原始语料层 (`raw/conversations/<source>/`)**：纯追加只读留底，不参与向量化；原文检索独占 `kb.sqlite` FTS5。
+2. **Layer 2 · 索引层 (`kb.sqlite` + 可选 `QMD`)**：向量检索只服务精炼后的 `wiki/` 与稳定教训，建索引时默认过滤 `## 历史` 与已失效条目（轻量双时态）。
+3. **Layer 3 · 活知识层 (`wiki/`)**：唯一纳入 Git 版本控制的核心资产；每条事实段尾强绑定不可变锚点 `^[kb:<source>:<session_id>:<raw_seq>]`。
 
-## 规范约定（Conventions）
-- 文件命名：小写字母、连字符，项目名使用标准名称。
-- 元数据：每页头部必须包含标准 YAML frontmatter。
-- 双向链接：页面之间使用 `[[页面名]]` 互链，每页至少保留 2 个关联出链。
-- 增量维护：修改页面时同步更新 `updated` 字段；新增页面由脚本自动挂载至 `index.md`。
-- 新旧演进：若出现结论冲突，以最新实测和最新出处为准，过时信息压缩沉淀至「历史」小节并注明被取代时间。
-- 安全边界：严格禁止在知识库中明文写入密码、Token、API Key、私人敏感信息。
+## 目录结构与读写契约
+- `projects/`：项目页（定义、带日期 `## 现状`、决策、`## 已知坑与排障`、`## 历史`）
+- `entities/`：实体页（主机、服务/容器、工具、接口与渠道；自身排障同步写入本页）
+- `concepts/`：跨项目通用工程方法与架构模式（禁止以规程/规范/铁律/准则命名孤立碎页）
+- `queries/`：高价值综合问答结论回流（Query-to-Wiki 复利）
+- `profile/`：双槽位背景与近况——**`profile/stable.md` 对日常自动并入严格只读**（疑似变化写进 `_meta/stable_proposals.md` 人工周审）；`profile/recent.md` 滚动更新动态近况
+- `lessons/`：跨项目通用启发式教训（固定顶层域，由 `kb_lessons.py` 从 `_playbook.json` 渲染；草稿观察池默认不注入对话）
+- `_meta/`：`map.md`（内联自动生成，严格 ≤30 行）、`stable_proposals.md`
+- `_archive/`：被合并或废弃的旧页与快照
 
 ## Frontmatter 格式
 ```yaml
@@ -24,28 +24,16 @@ Hermes 自增长知识库规范：记录和沉淀业务工程全生命周期的�
 title: 页面标题
 created: YYYY-MM-DD
 updated: YYYY-MM-DD
-type: project | entity | concept | query
-tags: [project, machine, service, tool, rule, howto, fix]
-sources: [kb:段id, ...]
+type: project | entity | concept | query | profile
+tags: [project, machine, service, tool, decision, howto, fix]
+sources: [kb:local-cli:s1:0]
 confidence: high | medium | low
 ---
 ```
+每页首段需提供 `> 一句话：...` 摘要，供内联 `housekeep()` 确定性生成 `index.md`。
 
-## 目录分层结构
-- `projects/`：项目页（定义、当前现状、规则与决定、做法与排障、演进历史）
-- `entities/`：实体页（节点、服务/容器、网站、渠道账号、工具与 Agent 运行时）
-- `concepts/`：通用概念页（跨项目的通用工程方法论、SOP、架构模式与排障准则）
-- `queries/`：高价值问答沉淀
-- `lessons/`：经验教训（学习闭环，`kb_lessons.py` 从 `lessons/_playbook.json` 生成，分「稳定 / 草稿（未核实）/ 历史」三节）——不要手改，改动走 `kb_lessons.py apply`
-- `_archive/`：已归档或被合并的旧页面
-
-项目 / 实体 / 概念页可以有「## 相关语雀文档」一节：每篇一行「- 《标题》（语雀，更新于 日期）：一句话说明 [原文](链接) ^[kb:yuque-doc:文档键:小节]」，只写摘要和链接，不搬运语雀原文（由 `yuque_digest.py` 任务维护）。
-
-## 页面收敛门禁（Consolidation Thresholds）
-- 单页规模：控制在 400 行以内，超过时进行精简收敛或按模块拆分。
-- 避免碎片化：单一故障排障或单次配置写入对应项目/实体页，避免肆意建立孤立碎页。
-- 70% 具体项保留门禁：重构和合并页面时，用正则比对反引号里的配置/命令/路径，保留率低于 70% 自动打回。
-
-## 渐进式披露机制
-- `_meta/map.md`：全局雷达地图，严格控制在 ≤30 行，提供最高信噪比的主题空间导航。
-- `index.md`：全量页面目录，由 `wiki_housekeep.py` 自动化聚合生成，严禁手工修改。
+## 证据分级与防退化规则
+- **依据分级（`basis`）**：`user`（用户明确陈述）/ `output`（可见命令输出或报错实测）/ `agent`（Agent 单方推断，必须保留 `（未核实）` 前缀且**严禁写入 `## 现状`**）。
+- **静态知识 vs 实时现状**：易变状态条目必须标注 `截至 YYYY-MM-DD`（不晚于出处日期）；回答即时状态以现场实查为准。
+- **反熵增门禁**：日常优先局部 `patch`（增量 Delta，防上下文塌陷）；单页超 400 行优先按主题物理拆分到子页，有效正文区保留 ≥85% 反引号具体项，`## 历史` 区块可自由精简；连续 2 次收敛失败进死信队列待人工处理。
+- **严禁写入**：任何密钥、Token、私钥、个人敏感标识，以及“说话语气/沟通禁忌/自我检讨”类祈使规矩。

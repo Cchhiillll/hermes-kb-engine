@@ -23,7 +23,7 @@ def test_sid_short_long_and_distinct(kbenv):
 
 def test_local_and_synced_claude_labeled_once(kbenv):
     claude_jsonl(kbenv.home / ".claude/projects/p/aaaa1111-0000-0000-0000-000000000001.jsonl", [("本机问题一", "本机回答一")])
-    claude_jsonl(kbenv.home / "mac_agent_sync/claude/projects/p/bbbb2222-0000-0000-0000-000000000002.jsonl", [("同步问题二", "同步回答二")])
+    claude_jsonl(kbenv.home / "agent_sync/claude/projects/p/bbbb2222-0000-0000-0000-000000000002.jsonl", [("同步问题二", "同步回答二")])
     kb = kbenv.load("kb")
     srcs = [t[0] for t in kb.sources()]
     keys = [t[3] for t in kb.sources()]
@@ -90,32 +90,32 @@ def test_incremental_and_redaction(kbenv, capsys):
 
 
 def test_project_root_config(kbenv):
-    kbenv.mp.setenv("KB_PROJECT_ROOT", "/work/AI Native")
-    claude_jsonl(kbenv.home / ".claude/projects/p/s2.jsonl", [("问", "答")], cwd="/work/AI Native/projA/sub")
+    kbenv.mp.setenv("KB_PROJECT_ROOT", "/work/Acme Lab")
+    claude_jsonl(kbenv.home / ".claude/projects/p/s2.jsonl", [("问", "答")], cwd="/work/Acme Lab/projA/sub")
     kb = kbenv.load("kb")
     assert next(kb.sources())[2] == "projA"
-    assert kb.DSH_MARK == "AI~0020Native-"
+    assert kb.DSH_MARK == "Acme~0020Lab-"
     kbenv.mp.delenv("KB_PROJECT_ROOT")
     kb = kbenv.load("kb")
-    assert kb.project_of("/work/AI Native/projA") == ""
+    assert kb.project_of("/work/Acme Lab/projA") == ""
 
 
 def test_hermes_profiles_and_source_filter(kbenv):
     hermes_db(kbenv.home / ".hermes/state.db", {
-        "20261009_100000_aaaa": ("feishu", [("user", "飞书里问的问题"), ("assistant", "飞书回答")]),
+        "20261009_100000_aaaa": ("chat", [("user", "聊天里问的问题"), ("assistant", "聊天回答")]),
         "20261009_100000_bbbb": ("cron", [("user", "定时任务的输入"), ("assistant", "不该收")]),
     })
-    hermes_db(kbenv.home / ".hermes/profiles/sylphy/state.db", {
-        "s9": ("discord", [("user", "discord 问题"), ("assistant", "discord 回答")]),
+    hermes_db(kbenv.home / ".hermes/profiles/assistant/state.db", {
+        "s9": ("chat", [("user", "副渠道问题"), ("assistant", "副渠道回答")]),
     })
     kb = kbenv.load("kb")
     got = {(t[0], t[3]) for t in kb.sources()}
     assert ("tp-hermes", "hermes:20261009_100000_aaaa") in got
-    assert ("tp-sylphy", "sylphy:s9") in got
+    assert ("tp-assistant", "assistant:s9") in got
     assert not any("bbbb" in k for _, k in got)
     kb.build()
     ids = [r[0] for r in _chunks(kbenv.db)]
-    assert "tp-sylphy:s9:0" in ids
+    assert "tp-assistant:s9:0" in ids
 
 
 def test_codex_openclaw_grok_parsers(kbenv):

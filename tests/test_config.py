@@ -24,7 +24,7 @@ def test_env_overrides_and_legacy_names(kbenv):
 
 def test_toml_file_and_secrets_ignored(kbenv):
     toml = kbenv.tmp / "c.toml"
-    toml.write_text('brain_dir = "~/bb"\nproject_root = "/work/AI Native"\napi_key = "should-not-load"\n'
+    toml.write_text('brain_dir = "~/bb"\nproject_root = "/work/demo-projects"\napi_key = "should-not-load"\n'
                     '[paths]\nsync_dir = "~/syncdir"\n', encoding="utf-8")
     kbenv.mp.setenv("KB_CONFIG", str(toml))
     kc = kbenv.load("kb_config")
@@ -32,7 +32,7 @@ def test_toml_file_and_secrets_ignored(kbenv):
         return
     cfg = kc.load()
     assert cfg.brain_dir == str(kbenv.home / "bb")
-    assert cfg.project_root == "/work/AI Native"
+    assert cfg.project_root == "/work/demo-projects"
     assert cfg.sync_dir == str(kbenv.home / "syncdir")
     assert "api_key" not in kc._file_values()
 

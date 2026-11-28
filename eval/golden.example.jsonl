@@ -1,3 +1,4 @@
-{"q": "语雀文档怎么增量同步到知识库", "expect": ["wiki/concepts/语雀同步.md", "yuque/运维手册/部署/安装指南.md"], "collections": ["wiki", "yuque"]}
-{"q": "QMD 的 MCP 服务端口是多少", "expect": ["wiki/entities/qmd.md"]}
-{"q": "上次 nightly 失败是什么原因", "expect": ["tp-claude:abcdef12-1a2b3c:4"], "backend": "kb"}
+{"q": "nginx 配置修改后怎么安全重载", "collections": ["wiki"], "expect": ["wiki/entities/nginx.md", "wiki/lessons/运维.md"]}
+{"q": "如何通过原生热备避免 SQLite WAL 撕裂读", "collections": ["wiki"], "expect": ["wiki/concepts/sqlite-backup.md"]}
+{"q": "今天天气真不错哈哈", "collections": ["wiki"], "expect": []}
+{"q": "demo 服务现在的端口是多少", "collections": ["wiki"], "expect": ["wiki/projects/acme-demo.md"], "forbidden": ["wiki/_archive/"]}

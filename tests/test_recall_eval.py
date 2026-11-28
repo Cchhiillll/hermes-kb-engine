@@ -23,7 +23,7 @@ def test_hit_log_written_and_rotated(kbenv, monkeypatch):
 
     def fake_query(text, cols):
         seen["cols"] = cols
-        return [{"file": "wiki/projects/nginx.md", "score": 0.91234}, {"file": "raw/tp-claude/2026-10-08_s1.md", "score": 0.5}]
+        return [{"file": "wiki/projects/nginx.md", "score": 0.91234}, {"file": "raw/tp-claude/2026-10-08_s1.md", "score": 0.65}]
     monkeypatch.setattr(lg, "_query", fake_query)
     out = lg.recall("上次 nginx 反向代理是怎么配的", platform="feishu", session_id="S1")
     assert seen["cols"] == ["wiki", "raw"]
@@ -97,4 +97,4 @@ def test_example_golden_is_valid(kbenv):
     import os
     from conftest import REPO
     ev = kbenv.load("kb_eval")
-    assert len(ev.load_golden(os.path.join(REPO, "eval/golden.example.jsonl"))) == 3
+    assert len(ev.load_golden(os.path.join(REPO, "eval/golden.example.jsonl"))) == 4

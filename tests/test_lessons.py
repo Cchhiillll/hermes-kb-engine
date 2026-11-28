@@ -17,6 +17,7 @@ def _add(text, src=("tp-claude:s1:0",), domain="nginx", basis="user", **kw):
 
 @pytest.fixture
 def kl(kbenv):
+    kbenv.write("entities/nginx.md", "# nginx\n", base=kbenv.wiki)
     return kbenv.load("kb_lessons")
 
 
@@ -42,7 +43,7 @@ def test_add_dedupe_merges_sources_deterministically(kl):
 
 def test_different_domain_not_merged(kl):
     pb = kl.load()
-    res = kl.apply_ops(pb, [_add("部署前先备份数据库文件", domain="a"), _add("部署前先备份数据库文件", domain="b")], NOW)
+    res = kl.apply_ops(pb, [_add("部署前先备份数据库文件", domain="运维"), _add("部署前先备份数据库文件", domain="网络")], NOW)
     assert [r[1] for r in res] == ["added", "added"]
 
 
@@ -123,8 +124,8 @@ def test_decay(kl):
     st = kl.apply_ops(pb, [_add("稳定的教训一开始是被确认的", confirmed=True)], NOW)[0][2]
     kl.promote(pb, NOW, regressed=False)
     bad = kl.apply_ops(pb, [_add("草稿教训被用户多次纠正过了")], NOW)[0][2]
-    old = kl.apply_ops(pb, [_add("很久以前的草稿一直没人用到")], NOW - 100 * DAY)[0][2]
-    kept = kl.apply_ops(pb, [_add("很久以前的草稿但最近被用到", src=["tp-claude:s7:0"])], NOW - 100 * DAY)[0][2]
+    old = kl.apply_ops(pb, [_add("很久以前的草稿一直没人用到", domain="运维")], NOW - 100 * DAY)[0][2]
+    kept = kl.apply_ops(pb, [_add("很久以前的草稿但最近被用到", domain="运维", src=["tp-claude:s7:0"])], NOW - 100 * DAY)[0][2]
     pb["lessons"][kept]["last_used"] = "2026-10-01"
     for i in (st, bad):
         pb["lessons"][i]["harmful"], pb["lessons"][i]["helpful"] = 2, 1
@@ -143,7 +144,7 @@ def test_render_pages(kbenv, kl):
     kl.promote(pb, NOW, regressed=False)
     assert kl.render(pb, NOW) == 2
     page = (kbenv.wiki / "lessons/nginx.md").read_text(encoding="utf-8")
-    st, dr = page.split("## 稳定")[1].split("## 草稿（未核实）")
+    st, dr = page.split("## 稳定")[1].split("## 草稿")
     assert f"[{a}]" in st and f"[{b}]" in dr and "^[kb:tp-claude:s2:1]" in dr
     assert "👍0 👎0" in st
     assert f"~~通用的一条将被退役的教训~~（过时" in (kbenv.wiki / "lessons/通用.md").read_text(encoding="utf-8")
